@@ -44,3 +44,9 @@ export function importedTranscript(current, backup, mode) {
   // Preserve both notes verbatim, including whitespace and clinical punctuation.
   return current && backup.transcript ? current + '\n\n' + backup.transcript : current + backup.transcript;
 }
+
+// Automatic copies are explicitly allowlisted; a draft is never read here.
+export function autoBackupPreferences(prefs) {
+  const data = parseBackup(createBackup(prefs, undefined, false, new Date(0)));
+  return {model:data.settings.model,format:data.settings.format,vocabulary:data.vocabulary};
+}

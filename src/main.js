@@ -1,5 +1,6 @@
 import './style.css';
-import {createBackup,parseBackup,importedTranscript,MAX_BACKUP_BYTES} from './backup.js';
+import './auto-backup.js';
+import {createBackup,parseBackup,importedTranscript,MAX_BACKUP_BYTES,autoBackupPreferences} from './backup.js';
 import {setupUpdates,restoreUpdateDraft} from './updates.js';
 import {DEFAULT_VOCABULARY,parseVocabulary,suggestions,applyCorrection,formatSpeech,appendTranscript,wordCount,hasSpeech,downsample} from './text.js';
 const $=id=>document.getElementById(id), BASE=new URL('./',document.baseURI).href;
@@ -11,9 +12,30 @@ prefs.runtimeProfile='cpu-v1';
 try{localStorage.setItem(PREF,JSON.stringify(prefs))}catch{}
 const modelName=()=>({tiny:'Tiny',base:'Base',small:'Small'}[prefs.model]);
 let worker,seq=0,pending=new Map(),ready=false,busy=false,recording=false,audio,recordTimer,started=0,autoStopTimer,copyTimer,updates,transferring=false,importCandidate=null,workerModel=null;
-function save(){try{localStorage.setItem(PREF,JSON.stringify(prefs))}catch{$('notice').textContent='Settings could not be saved. Browser storage may be full.'}}
+const autoBackup=globalThis.AutoBackup.create({
+  id:'dictation-iphone',name:'Dictation settings',
+  read:()=>autoBackupPreferences(prefs),
+  validate:autoBackupPreferences,
+  canRestore:()=>!busy&&!recording&&!transferring,
+  serialize:(data,entry)=>createBackup(data,undefined,false,new Date(entry.savedAt)),
+  parse(text){
+    const parsed=parseBackup(text);
+    if(parsed.transcript!==undefined || parsed.legacy)throw Error('Use Move to another phone to import that backup.');
+    return {...parsed.settings,vocabulary:parsed.vocabulary};
+  },
+  apply(data){
+    if(busy||recording||transferring)throw Error('Finish recording or transferring first.');
+    const next={...prefs,...data};
+    localStorage.setItem(PREF,JSON.stringify(next));
+    const modelChanged=prefs.model!==next.model;prefs=next;
+    $('model').value=prefs.model;$('format').checked=prefs.format;$('vocabulary').value=prefs.vocabulary;
+    sync();if(modelChanged)prepare(false);return true;
+  },
+});
+$('openAutoBackup').onclick=()=>autoBackup.open();
+function save(){try{localStorage.setItem(PREF,JSON.stringify(prefs));autoBackup.capture()}catch{$('notice').textContent='Settings could not be saved. Browser storage may be full.'}}
 function status(text){$('status').textContent=text}
-function sync(){updates?.refresh();const text=$('transcript').value;$('wordCount').textContent=`${wordCount(text)} words`;$('copy').disabled=busy||recording||!text.trim();$('clear').disabled=busy||recording||!text;$('mic').disabled=busy||!ready;$('mic').classList.toggle('recording',recording);$('mic').setAttribute('aria-label',recording?'Stop dictating':'Start dictating');$('mic').setAttribute('aria-pressed',String(recording));$('micLabel').textContent=recording?'Tap to stop':busy?'Working on your device…':ready?'Tap to dictate':'Prepare your model below';$('dot').className='dot '+(recording?'recording':ready?'ready':'');for(const id of ['model','download','setup','deleteModels','settingsOpen','exportBackup','shareBackup','importBackup','applyImport'])$(id).disabled=busy||recording||transferring;$('setup').hidden=ready;$('progress').hidden=!busy;for(const id of ['cancelWork','cancelSettings'])$(id).hidden=!busy||recording||pending.size===0;$('engineTest').disabled=busy||recording||!ready;$('suggestions').hidden=true;if(!busy&&!recording)renderSuggestions()}
+function sync(){updates?.refresh();const text=$('transcript').value;$('wordCount').textContent=`${wordCount(text)} words`;$('copy').disabled=busy||recording||!text.trim();$('clear').disabled=busy||recording||!text;$('mic').disabled=busy||!ready;$('mic').classList.toggle('recording',recording);$('mic').setAttribute('aria-label',recording?'Stop dictating':'Start dictating');$('mic').setAttribute('aria-pressed',String(recording));$('micLabel').textContent=recording?'Tap to stop':busy?'Working on your device…':ready?'Tap to dictate':'Prepare your model below';$('dot').className='dot '+(recording?'recording':ready?'ready':'');for(const id of ['model','download','setup','deleteModels','settingsOpen','exportBackup','shareBackup','importBackup','applyImport','openAutoBackup'])$(id).disabled=busy||recording||transferring;$('setup').hidden=ready;$('progress').hidden=!busy;for(const id of ['cancelWork','cancelSettings'])$(id).hidden=!busy||recording||pending.size===0;$('engineTest').disabled=busy||recording||!ready;$('suggestions').hidden=true;if(!busy&&!recording)renderSuggestions()}
 function renderSuggestions(){const box=$('suggestions');box.replaceChildren();const matches=suggestions($('transcript').value,parseVocabulary(prefs.vocabulary));if(!matches.length)return;box.hidden=false;const label=document.createElement('div');label.textContent='Optional medical spelling suggestions · review before applying';box.append(label);for(const match of matches){const b=document.createElement('button');b.type='button';b.textContent=`${match.heard} → ${match.term}`;b.onclick=()=>{$('transcript').value=applyCorrection($('transcript').value,match);sync();status('Correction applied. Review the transcript before copying.')};box.append(b)}}
 function resetEngine(message='Speech engine stopped. Prepare the model to try again.'){
   worker?.terminate();worker=null;workerModel=null;ready=false;
@@ -89,7 +111,7 @@ $('applyImport').onclick=()=>{
   const nextPrefs={...prefs,...candidate.settings,vocabulary:candidate.vocabulary};
   const nextText=importedTranscript($('transcript').value,candidate,$('importDraftMode').value);
   try{localStorage.setItem(PREF,JSON.stringify(nextPrefs))}catch{$('transferStatus').textContent='Could not save the imported settings. Free up browser storage and try again. Nothing changed.';return}
-  const modelChanged=prefs.model!==nextPrefs.model;prefs=nextPrefs;
+  const modelChanged=prefs.model!==nextPrefs.model;prefs=nextPrefs;autoBackup.capture();
   $('model').value=prefs.model;$('format').checked=prefs.format;$('vocabulary').value=prefs.vocabulary;$('transcript').value=nextText;
   importCandidate=null;$('importPreview').hidden=true;
   $('transferStatus').textContent='Backup imported. Copy any restored text before closing. Download the selected speech model on this phone if needed.';
