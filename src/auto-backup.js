@@ -75,7 +75,7 @@
         const s=state();
         if(!s.enabled)return false;
         const data=validate(value===undefined?read():value);
-        if(copy(data)===copy(s.slots[0]?.data))return false;
+        if(copy(data)===copy(s.slots[0]?.data)){issue='';return false;}
         const seq=s.seq+1;
         const item={format,version,app:id,savedAt:new Date().toISOString(),seq,data};
         const next={...s,seq,slots:[item,...s.slots].slice(0,2)};
